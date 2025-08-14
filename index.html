@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>College Quiz</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root { --card:#fff; --bg:#f4f4f4; --border:#ddd; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Arial, sans-serif; background:var(--bg); display:flex; min-height:100vh; }
+
+  /* Left: quiz */
+  .left { flex: 3; padding: 20px; }
+  .card {
+    background: var(--card); border:1px solid var(--border); border-radius:12px;
+    padding: 18px; max-width: 900px; margin: 0 auto; box-shadow: 0 8px 22px rgba(0,0,0,.06);
+  }
+  h1 { margin: 0 0 12px; font-size: 22px; }
+
+  /* Toolbar */
+  .toolbar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .toolbar input[type="number"] { width:90px; padding:8px; border:1px solid var(--border); border-radius:8px; }
+  .btn {
+    padding:8px 14px; border:none; border-radius:8px; background:#0b79d0; color:#fff; font-weight:600; cursor:pointer;
+  }
+  .btn.secondary { background:#6c757d; }
+  .btn:disabled { opacity:.6; cursor:not-allowed; }
+
+  #status { font-size:13px; color:#666; margin-left:auto; }
+
+  /* Question + options */
+  #question { font-size:20px; margin:10px 0 12px; }
+  .options { display:grid; gap:10px; }
+  .option {
+    background:#f7f7f7; border:1px solid var(--border); border-radius:10px; padding:12px;
+    cursor:pointer; user-select:none;
+  }
+  .option.correct { background:#a5d6a7; border-color:#5aa65f; }
+  .option.wrong   { background:#ef9a9a; border-color:#e06262; }
+
+  .controls { margin-top:14px; display:flex; gap:10px; align-items:center; }
+  #nextBtn { padding:10px 16px; font-size:16px; border:none; border-radius:10px; background:#0b79d0; color:#fff; font-weight:600; cursor:pointer; }
+  #nextBtn:disabled { opacity:.5; cursor:not-allowed; }
+
+  /* Timer */
+  #timerText { font-size:16px; }
+  .red { color:red; font-weight:700; }
+
+  /* Right: scoreboard */
+  .right {
+    flex: 1; min-width: 280px; background:#fff; border-left:1px solid var(--border);
+    padding: 20px; position: sticky; top: 0; max-height: 100vh; overflow:auto;
+  }
+  .right h2 { margin-top:0; }
+  .row { display:grid; grid-template-columns: 1fr auto auto auto; gap:8px; align-items:center; padding:8px 0; border-bottom:1px dashed #eee; }
+  .name { font-weight:700; cursor:pointer; }
+  .score { min-width:40px; text-align:right; font-weight:700; }
+  .sbtn { padding:6px 10px; border:1px solid var(--border); background:#f5f5f5; border-radius:8px; cursor:pointer; }
+  .sbtn:hover { filter: brightness(.97); }
+
+  .hint { font-size:12px; color:#666; margin-top:8px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+  <!-- LEFT -->
+  <div class="left">
+    <div class="card">
+      <h1>College Quiz</h1>
+      <div class="toolbar">
+        <label>Timer (sec): <input id="secondsInput" type="number" value="30" min="5"></label>
+        <button class="btn" id="startBtn">Start Quiz</button>
+        <button class="btn secondary" id="restartBtn" disabled>Restart Question</button>
+        <div id="timerText">Timer: –</div>
+        <div id="status"></div>
+      </div>
+
+      <div id="quizBox" class="hidden">
+        <div id="question">Loading…</div>
+        <div id="options" class="options"></div>
+        <div class="controls">
+          <button id="nextBtn" disabled>Next</button>
+        </div>
+        <div class="hint">Select an answer to enable Next. When time ends, Next is enabled automatically.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT -->
+  <div class="right">
+    <h2>Scoreboard</h2>
+    <div id="teams"></div>
+    <div class="hint">Tip: click a team name to rename. Use +5 / −5 to adjust quickly.</div>
+  </div>
+
+<script>
+/* ============ YOUR GOOGLE SHEET (CSV) ============ */
+const SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRiqqInQm40Eo-MOFDuPOC40etCZdH3Fxnb5ZrZwJk2ziHeIVGOYyQ0xqWKNsL-vw1FxEfYzr7u18fZ/pub?output=csv";
+
+/* ============ STATE ============ */
+let questions = [];      // [{q, options[4], correctIndex}]
+let current = 0;
+let timerId = null;
+let timeLeft = 0;
+let quizLoaded = false;
+
+/* Scoreboard teams */
+let teams = [
+  { id:1, name:"Team A", score:0 },
+  { id:2, name:"Team B", score:0 },
+  { id:3, name:"Team C", score:0 },
+  { id:4, name:"Team D", score:0 },
+  { id:5, name:"Team E", score:0 },
+  { id:6, name:"Team F", score:0 }
+];
+
+/* ============ HELPERS ============ */
+function setStatus(msg, isError=false) {
+  const el = document.getElementById("status");
+  el.textContent = msg || "";
+  el.style.color = isError ? "red" : "#666";
+}
+
+/* Robust CSV parser (handles quotes, commas, CRLF) */
+function parseCSV(text) {
+  const rows = [];
+  let row = [], cell = "", inQuotes = false;
+  for (let i=0;i<text.length;i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i+1] === '"') { cell += '"'; i++; } // escaped "
+        else { inQuotes = false; }
+      } else { cell += c; }
+    } else {
+      if (c === '"') inQuotes = true;
+      else if (c === ',') { row.push(cell); cell=""; }
+      else if (c === '\n') { row.push(cell.replace(/\r/g,"")); rows.push(row); row=[]; cell=""; }
+      else { cell += c; }
+    }
+  }
+  if (cell.length || row.length) { row.push(cell.replace(/\r/g,"")); rows.push(row); }
+  return rows;
+}
+
+/* ============ LOAD QUESTIONS ============ */
+async function loadQuestions() {
+  setStatus("Loading questions…");
+  const res = await fetch(SHEET_CSV_URL + "&t=" + Date.now()); // cache-bust
+  const text = await res.text();
+  const rows = parseCSV(text).filter(r => r.length && r.join("").trim() !== "");
+  if (!rows.length) throw new Error("CSV appears empty.");
+
+  // Expect header: Question | Option1 | Option2 | Option3 | Option4 | CorrectOptionNumber
+  const header = rows.shift().map(h => (h||"").trim().toLowerCase());
+  const idx = {
+    q: header.indexOf("question"),
+    o1: header.indexOf("option1"),
+    o2: header.indexOf("option2"),
+    o3: header.indexOf("option3"),
+    o4: header.indexOf("option4"),
+    ans: header.indexOf("correctoptionnumber")
+  };
+  if (Object.values(idx).some(v => v === -1)) {
+    throw new Error("Header row missing/misnamed. Needed: Question, Option1..4, CorrectOptionNumber (1–4).");
+  }
+
+  questions = rows.map(r => {
+    const q = (r[idx.q]||"").trim();
+    const opts = [r[idx.o1], r[idx.o2], r[idx.o3], r[idx.o4]].map(x => (x||"").trim());
+    const ansNum = parseInt((r[idx.ans]||"").trim(), 10);
+    return { q, options: opts, correctIndex: (ansNum-1) };
+  }).filter(x => x.q && x.options.length===4 && x.options.every(Boolean) && x.correctIndex>=0 && x.correctIndex<4);
+
+  if (!questions.length) throw new Error("No valid questions found (check options and CorrectOptionNumber).");
+  setStatus(`Loaded ${questions.length} questions.`);
+  quizLoaded = true;
+}
+
+/* ============ RENDER SCOREBOARD ============ */
+function renderTeams() {
+  const container = document.getElementById("teams");
+  container.innerHTML = "";
+  const ordered = [...teams].sort((a,b)=>b.score - a.score);
+  ordered.forEach(({id, name, score}) => {
+    const row = document.createElement("div"); row.className="row";
+    const nameEl = document.createElement("div"); nameEl.className="name"; nameEl.textContent = name;
+    nameEl.title = "Click to rename";
+    nameEl.onclick = () => {
+      const t = teams.find(x => x.id===id);
+      const nn = prompt("Rename team:", t.name);
+      if (nn && nn.trim()) { t.name = nn.trim(); renderTeams(); }
+    };
+    const scoreEl = document.createElement("div"); scoreEl.className="score"; scoreEl.textContent = score;
+    const plus = document.createElement("button"); plus.className="sbtn"; plus.textContent="+5";
+    plus.onclick = () => { const t=teams.find(x=>x.id===id); t.score+=5; renderTeams(); };
+    const minus = document.createElement("button"); minus.className="sbtn"; minus.textContent="−5";
+    minus.onclick = () => { const t=teams.find(x=>x.id===id); t.score-=5; renderTeams(); };
+    row.append(nameEl, scoreEl, plus, minus);
+    container.appendChild(row);
+  });
+}
+
+/* ============ QUIZ FLOW ============ */
+function showQuestion() {
+  document.getElementById("quizBox").classList.remove("hidden");
+  document.getElementById("nextBtn").disabled = true;
+  document.getElementById("restartBtn").disabled = false;
+
+  const q = questions[current];
+  document.getElementById("question").textContent = q.q;
+
+  const optsWrap = document.getElementById("options");
+  optsWrap.innerHTML = "";
+  q.options.forEach((opt, i) => {
+    const el = document.createElement("div");
+    el.className = "option";
+    el.textContent = opt;
+    el.onclick = () => selectOption(i);
+    optsWrap.appendChild(el);
+  });
+
+  startTimerForThisQuestion();
+}
+
+function selectOption(i) {
+  const q = questions[current];
+  const opts = document.querySelectorAll(".option");
+  opts.forEach(o => o.style.pointerEvents = "none");
+
+  if (i === q.correctIndex) {
+    opts[i].classList.add("correct");
+  } else {
+    opts[i].classList.add("wrong");
+    // also highlight correct one
+    if (q.correctIndex>=0 && q.correctIndex<opts.length) {
+      opts[q.correctIndex].classList.add("correct");
+    }
+  }
+  clearInterval(timerId);
+  document.getElementById("nextBtn").disabled = false;
+}
+
+function confirmNext() {
+  if (confirm("Proceed to the next question?")) {
+    current++;
+    if (current < questions.length) showQuestion();
+    else { clearInterval(timerId); setStatus("Quiz finished!"); alert("Quiz finished!"); }
+  }
+}
+
+/* ============ TIMER ============ */
+function startTimerForThisQuestion() {
+  clearInterval(timerId);
+  timeLeft = parseInt(document.getElementById("secondsInput").value, 10) || 30;
+  updateTimer();
+  timerId = setInterval(() => {
+    timeLeft--;
+    updateTimer();
+    if (timeLeft <= 0) {
+      clearInterval(timerId);
+      document.getElementById("nextBtn").disabled = false; // allow moving on when time ends
+    }
+  }, 1000);
+}
+
+function updateTimer() {
+  const t = document.getElementById("timerText");
+  t.textContent = `Timer: ${Math.max(timeLeft,0)}s`;
+  if (timeLeft <= 10) t.classList.add("red"); else t.classList.remove("red");
+}
+
+/* ============ WIRES ============ */
+document.getElementById("startBtn").onclick = async () => {
+  try {
+    if (!quizLoaded) { await loadQuestions(); renderTeams(); }
+    current = 0;
+    showQuestion();
+  } catch (e) {
+    setStatus(e.message, true);
+    alert("Couldn't load questions:\n" + e.message);
+  }
+};
+document.getElementById("restartBtn").onclick = () => showQuestion();
+document.getElementById("nextBtn").onclick = confirmNext;
+
+/* First render of scoreboard */
+renderTeams();
+</script>
+</body>
+</html>
